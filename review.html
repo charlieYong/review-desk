@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>审批</title>
-<link rel="stylesheet" href="/_preview/theme.css"><body class="review-page">
+<link rel="stylesheet" href="/_preview/theme.css"><body class="review-page" data-review-route="__REVIEW_ROUTE__">
 <header class="review-header"><h1>方案批注 <small>Review Desk</small></h1><a href="/">所有方案</a><select id="pages" aria-label="选择方案"></select><span class="muted">划词 → 批注 → 汇总复制</span></header>
 <main class="workspace"><section class="preview">
 <div class="preview-toolbar"><span class="muted" id="source"></span><a id="parentDirectory" target="_blank" rel="noopener" hidden>返回上层目录</a><a id="openPreview" target="_blank" rel="noopener" hidden>打开预览 <span aria-hidden="true">↗</span></a></div>
@@ -15,7 +15,10 @@
 const $=id=>document.getElementById(id), frame=$('page'), previewLink=$('openPreview');
 const directoryLink=$('parentDirectory');
 let current='', title='', entries=[], pending=null, editing=null, selected=null, frameDoc=null;
-let documentInfo=null;
+let documentInfo=null, requestedReview=null;
+const reviewRoutes=new Set(['/_review',document.body.dataset.reviewRoute]);
+const isReviewPath=path=>reviewRoutes.has(path.split('/',2).join('/'));
+const isShortReviewPath=path=>isReviewPath(path)&&path.indexOf('/',1)!==-1;
 function status(s){$('status').textContent=s}
 let review={round:1,revision:null,archives:[]}, latest=null, displayedRevision=null, generation=0, checking=false;
 let ready=false, busy=false, sharedVersion=-1, editingOriginal=null, draftId=null;
@@ -27,6 +30,16 @@ function showDocumentInfo(data){
   previewLink.href=data.preview;
   directoryLink.href=data.directory;
   const address=new URL(data.reviewContext,location.origin);
+  if(requestedReview){
+    const scope=address.searchParams.get('scope');
+    let query=requestedReview.search.slice(1);
+    if(reviewRoutes.has(requestedReview.pathname)&&isShortReviewPath(address.pathname)){
+      query=query.split('&').filter(param=>!new URLSearchParams(param).has('page')).join('&');
+    }
+    if(!scope||requestedReview.searchParams.get('scope')===scope)address.search=query;
+    else if(query)address.search+='&'+query;
+    address.hash=requestedReview.hash;
+  }
   if(location.href!==address.href)history.replaceState(null,'',address);
 }
 function applyShared(data){
@@ -189,20 +202,21 @@ function renderHighlights(){
 }
 function reset(){pending=null;editing=null;editingOriginal=null;draftId=null;$('quote').textContent='';$('note').value='';$('save').textContent='保存批注'}
 function render(){ $('count').textContent=entries.length;$('list').replaceChildren();if(!entries.length){const p=document.createElement('p');p.className='empty';p.textContent='尚无批注，选一段文字开始。';$('list').append(p)}entries.forEach((e,i)=>{const card=document.createElement('div');card.className='card';const tag=document.createElement('div');tag.className='tag';tag.textContent=`${i+1} · ${e.section||'整体意见'}`;card.append(tag);if(e.quote){const q=document.createElement('blockquote');q.textContent=e.quote;card.append(q)}const p=document.createElement('p');p.textContent=e.note;card.append(p);const edit=document.createElement('button');edit.textContent='编辑';edit.onclick=()=>{editing=e.id;editingOriginal=clone(e);pending={quote:e.quote,section:e.section,anchor:e.anchor};$('quote').textContent=e.quote;$('note').value=e.note;$('save').textContent='保存修改';$('note').focus()};const del=document.createElement('button');del.textContent='删除';del.onclick=async()=>{if(await mutate({action:'delete',expected:clone(e)})){if(editing===e.id)reset()}};card.append(edit,document.createTextNode(' '),del);$('list').append(card)});renderHighlights();versionUI()}
-function isSiteAddress(value){if(/^\/(?:_d\/|_fs\/|_review(?:\/|\?|$))/.test(value))return true;try{const u=new URL(value);return u.protocol==='http:'||u.protocol==='https:'}catch(e){return false}}
+function isSiteAddress(value){if(/^\/(?:_d\/|_fs\/)/.test(value)||isReviewPath(value.split(/[?#]/,1)[0]))return true;try{const u=new URL(value);return u.protocol==='http:'||u.protocol==='https:'}catch(e){return false}}
 async function openFromInput(value){const v=value.trim();if(!v){status('请输入本站方案地址、文件名，或本机 HTML / Markdown 绝对路径');return}if(isSiteAddress(v)){openPage(v);return}try{const response=await fetch('/_preview/locate?path='+encodeURIComponent(v),{cache:'no-store'});if(!response.ok){if(response.status===500)throw Error((await response.json()).error);throw Error('找不到该方案，请确认本站地址、文件名或本机绝对路径指向 HTML / Markdown 文件')}openPage((await response.json()).page)}catch(e){status(e.message||'打开失败，请稍后重试')}}
 async function openPage(value){
-  let query;
+  let input,query;
   try{
-    const input=new URL(value,location.origin+'/');
-    const source=input.pathname==='/_review'?new URL(input.searchParams.get('page')||'',location.origin+'/'):input;
+    input=new URL(value,location.origin+'/');
+    const source=reviewRoutes.has(input.pathname)?new URL(input.searchParams.get('page')||'',location.origin+'/'):input;
     if(input.origin!==location.origin||source.origin!==location.origin||
-       !(source.pathname.startsWith('/_review/')||/\.(html?|md|markdown)$/i.test(source.pathname)))throw Error();
+       !(isShortReviewPath(source.pathname)||/\.(html?|md|markdown)$/i.test(source.pathname)))throw Error();
     query=new URLSearchParams({page:source.pathname});
     for(const key of ['scope','from'])if(input.searchParams.has(key))query.set(key,input.searchParams.get(key));
   }catch(e){status('请输入本站方案地址、文件名，或本机 HTML / Markdown 绝对路径');return}
   if(busy||$('note').value.trim()){status('请先保存当前批注，或点击取消选段放弃草稿');$('pages').value=current;return}
   previewLink.hidden=true;directoryLink.hidden=true;
+  requestedReview=isReviewPath(input.pathname)?input:null;
   current='';documentInfo=null;const token=++generation;ready=false;sharedVersion=-1;latest=null;displayedRevision=null;title='';frameDoc=null;$('catalogStatus').textContent='';reset();selected=null;$('pick').style.display='none';review={round:1,revision:null,archives:[]};entries=[];render();status('正在读取共享批注…');
   try{
     if(!await loadShared(token,query))return;
@@ -246,7 +260,7 @@ async function refreshPages(start=false){
   }
   catch(e){status('方案列表加载失败，请刷新重试')}
   // 列表存储故障不应阻止通过现有链接读取、保存共享批注。
-  if(start){const url=new URL(location.href);const target=url.pathname.startsWith('/_review/')||url.searchParams.has('page')?url.href:files[0]?.url;if(target)openPage(target);else if(loaded)status('暂无有效方案，可在首页填写项目文件绝对路径就地审查')}
+  if(start){const url=new URL(location.href);const target=isShortReviewPath(url.pathname)||url.searchParams.has('page')?url.href:files[0]?.url;if(target)openPage(target);else if(loaded)status('暂无有效方案，可在首页填写项目文件绝对路径就地审查')}
 }
 window.addEventListener('focus',()=>{refreshPages();checkDocument();syncReview()});document.addEventListener('visibilitychange',()=>{if(!document.hidden){checkDocument();syncReview()}});setInterval(()=>{if(!document.hidden){refreshPages();checkDocument();syncReview()}},15000);refreshPages(true);
 </script></html>

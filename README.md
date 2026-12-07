@@ -54,6 +54,10 @@ Run Review Desk on loopback for personal use or behind access controls on a trus
 
 The state directory defaults to `data/` under the application directory. Use `--state-directory` to override it. Preserve the whole directory across backups and upgrades. `catalog.json` maps public document and scope IDs to real absolute paths. The other JSON files hold reviews. Use one server process per state directory.
 
+Use `--review-prefix /approval` to generate review links under a different single path segment. The default is `/_review`, and existing `/_review` links still resolve to the same reviews when a different prefix is configured.
+
+Set `--share-origin https://review.example.test` to have `/_preview/locate` also return an absolute `shareReview` URL. Use `--share-origin auto` for a LAN deployment that should use the server's current private IPv4 and listening port. In auto mode `shareReview` is `null` when no private IPv4 can be detected. The `review` field remains a site-relative URL.
+
 Markdown supports tables, code blocks, tasks, images, section anchors, and Mermaid diagrams. Embedded HTML is displayed as text. Code blocks retain formatting without syntax highlighting. Mermaid runs locally, scales tall diagrams to fit the viewport, and leaves the source visible if rendering fails. Text selection in a Mermaid diagram depends on the browser's SVG support. Annotations cannot select text inside images, canvas elements, or cross-origin frames.
 
 ## Give your agent review links
@@ -65,7 +69,7 @@ Copy the following template into the agent's user-level instructions, such as `A
 
 - Save project documents in the project's documentation directory, using docs/ when no convention exists. Save standalone drafts under <content-directory>. Keep related resources beside the source.
 - Request <review-origin>/_preview/locate?path=<URL-encoded absolute source path> and read the returned page and review values. Use both values as returned, including their escaping.
-- Open the source at <review-origin> plus page and the review at <review-origin> plus review. If the server returns only page, use <review-origin>/_review?page= plus the URL-encoded page value.
+- Open the source at <review-origin> plus page. Use shareReview as the review URL when present, or use <review-origin> plus review. If the server returns only page, use <review-origin>/_review?page= plus the URL-encoded page value.
 - Verify that the source and review URL both return HTTP 200 and that the source is the intended document. Include the full clickable review URL when handing off the document. Report a failed check with its actual error.
 - Revise the same file in place so readers keep their notes and review history. Use the current review URL from locate when sharing again.
 ```

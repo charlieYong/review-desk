@@ -2,7 +2,7 @@
 const {chromium}=require('playwright');
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),assert=require('node:assert/strict'),crypto=require('node:crypto');
 const {spawn}=require('node:child_process');
-const temp=fs.mkdtempSync(path.join(os.tmpdir(),'review-desk-library-'));
+const temp=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'review-desk-library-')));
 const content=path.join(temp,'content'),project=path.join(temp,'project'),state=path.join(temp,'state');
 for(const dir of [content,project,state])fs.mkdirSync(dir);
 fs.writeFileSync(path.join(project,'.git'),'gitdir: fixture');

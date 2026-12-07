@@ -9,8 +9,8 @@ fs.writeFileSync(content+'/same.md','# 共享方案\n\n原文段落。');
 fs.writeFileSync(project+'/same.md','# 项目方案\n\n![图片](pic.svg)\n\n原文段落。');
 fs.writeFileSync(project+'/pic.svg','<svg xmlns="http://www.w3.org/2000/svg" width="80" height="20"></svg>');
 let server,browser,base;const failures=[],requests=[];
-async function start(port=0){
-  const args=[path.join(__dirname,'..','server.py'),'--directory',content,'--bind','127.0.0.1','--port',String(port)];
+async function start(port=0,options=[]){
+  const args=[path.join(__dirname,'..','server.py'),'--directory',content,'--bind','127.0.0.1','--port',String(port),...options];
   // 修复前也能运行相同用例；新版本明确指定临时状态目录。
   if(fs.readFileSync(args[0],'utf8').includes("add_argument('--state-directory'"))args.push('--state-directory',stateDir);
   server=spawn(process.env.PYTHON||'python3',args,{stdio:['ignore','pipe','pipe']});
@@ -122,6 +122,33 @@ await check('并发切轮与新增：旧意见完整归档，过期请求明确�
   const after=await get();assert.equal(after.state.round,before.state.round+1);assert.equal(after.state.entries.length,0);
   const archived=after.state.archives.at(-1).entries;assert.equal(archived.length,before.state.entries.length+(responses[0].status()===200?1:0));
   const stale=await p.request.post(base+'/_preview/review',{data:{...common,action:'add',entry:{id:'stale',quote:'',note:'过期保存'}}});assert.equal(stale.status(),409);
+});
+await check('可配置审批前缀和分享域名，旧链接仍打开同一份正文和历史',async()=>{
+  const api='/_preview/locate?path='+encodeURIComponent(project+'/same.md');
+  const original=await(await p.request.get(base+api)).json();
+  assert.match(original.review,/^\/_review\//);
+  assert(!('shareReview' in original));
+  const port=new URL(base).port;
+  await stop();await start(port,['--review-prefix','/approval','--share-origin','https://review.example.test/']);
+  const located=await(await p.request.get(base+api)).json();
+  assert.equal(located.id,original.id);
+  assert.equal(located.page,original.page);
+  assert.equal(located.review,original.review.replace('/_review/','/approval/'));
+  assert.equal(located.shareReview,'https://review.example.test'+located.review);
+  const r=await a.newPage();
+  const suffix='tag=a%2Bb&tag=c';
+  const addresses=[located.review+'?',original.review+'?','/_review?page='+encodeURIComponent(original.page)+'&'];
+  for(const entry of addresses){
+    await r.goto(base+entry+suffix+'#part');
+    await r.frameLocator('#page').getByRole('heading',{name:'项目第二版'}).waitFor();
+    assert.equal(r.url(),base+located.review+'?'+suffix+'#part');
+    assert.equal(await r.locator('#historyCount').textContent(),'2');
+  }
+  const legacy='?page=%2Fsame.md&tag=a%2Bb#part';
+  await r.goto(base+'/_review'+legacy);
+  await r.frameLocator('#page').getByRole('heading',{name:'共享方案第二版'}).waitFor();
+  assert.equal(r.url(),base+'/approval'+legacy);
+  await r.close();
 });
 console.log('保存/读取观测: '+JSON.stringify({writeRequests:requests,localKeys:await p.evaluate(()=>Object.keys(localStorage))}));
 assert.deepEqual(failures,[], '失败用例: '+failures.join('、'));

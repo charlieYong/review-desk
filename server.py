@@ -1,11 +1,15 @@
 """统一提供 HTML 方案目录、批注入口和原始静态资源。"""
 import argparse
 import hashlib
+import ipaddress
 import json
 import html
 import os
 import re
+import socket
 import stat
+import subprocess
+import sys
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
 from functools import partial
@@ -14,7 +18,7 @@ from review_store import ReviewStore, Conflict
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from string import Template
-from urllib.parse import quote, unquote, urlsplit, parse_qs, urlencode
+from urllib.parse import quote, unquote, unquote_plus, urlsplit, parse_qs, urlencode
 from urllib.request import url2pathname
 
 APP = Path(__file__).resolve().parent
@@ -22,8 +26,8 @@ DOC_SUFFIXES = {'.html', '.htm', '.md', '.markdown'}
 FS_PREFIX = '/_fs'
 RESOURCE_PREFIX = '/_d/'
 BROWSE_PREFIX = '/_browse/'
-REVIEW_PREFIX = '/_review/'
-REVIEW_ID = re.compile(r'/_review/(?:[^/]+/)?([A-Za-z0-9_-]{16})')
+DEFAULT_REVIEW_ROUTE = '/_review'
+PRIVATE_IPV4 = tuple(ipaddress.ip_network(network) for network in ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'))
 MERMAID_VERSION = '11.16.1'
 MERMAID_JS = APP / 'vendor' / 'mermaid.min.js'
 MERMAID_BOOT = (
@@ -79,6 +83,54 @@ def path_from_fs_url(url_path):
 
 def page_url(route, **params):
     return route + '?' + urlencode(params) if params else route
+
+
+def review_route(value):
+    reserved = {'/_preview', FS_PREFIX, RESOURCE_PREFIX.rstrip('/'), BROWSE_PREFIX.rstrip('/')}
+    if not re.fullmatch(r'/[A-Za-z0-9_-]+', value) or value in reserved:
+        raise argparse.ArgumentTypeError('expected one non-reserved URL path segment beginning with /')
+    return value
+
+
+def share_origin(value):
+    if value == 'auto':
+        return value
+    try:
+        url = urlsplit(value)
+        if (url.scheme in ('http', 'https') and url.hostname and not url.username and not url.password
+                and url.path in ('', '/') and not url.query and not url.fragment
+                and not re.search(r'[\s\\@?#]', value) and url.port != 0):
+            return url.geturl().rstrip('/')
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError('expected auto or an HTTP(S) origin, without a path, query or fragment')
+
+
+def private_ipv4(value):
+    try:
+        address = ipaddress.IPv4Address(value)
+    except ipaddress.AddressValueError:
+        return False
+    return any(address in network for network in PRIVATE_IPV4)
+
+
+def local_ipv4(receiving_address):
+    if private_ipv4(receiving_address):
+        return receiving_address
+    if sys.platform == 'darwin':
+        try:
+            network = subprocess.check_output(['/usr/sbin/scutil', '--nwi'], text=True, timeout=2,
+                                              stderr=subprocess.DEVNULL)
+            for address in re.findall(r'^[ \t]*address[ \t]*:[ \t]*([\d.]+)[ \t]*$', network, re.M):
+                if private_ipv4(address):
+                    return address
+        except (OSError, subprocess.SubprocessError):
+            pass
+    try:
+        return next((address[0] for *_, address in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)
+                     if private_ipv4(address[0])), None)
+    except OSError:
+        return None
 
 
 def project_directory(source):
@@ -294,7 +346,7 @@ class Handler(SimpleHTTPRequestHandler):
             return None
         if raw.lower().startswith('file:'):
             raw = url2pathname(unquote(urlsplit(raw).path))
-        elif raw.startswith((FS_PREFIX + '/', RESOURCE_PREFIX, REVIEW_PREFIX)):
+        elif raw.startswith((FS_PREFIX + '/', RESOURCE_PREFIX, *self.server.review_prefixes)):
             return self.resolve_document(raw)
         try:
             candidate = Path(raw).expanduser()
@@ -313,7 +365,7 @@ class Handler(SimpleHTTPRequestHandler):
             url_path = urlsplit(page).path
         except ValueError:
             return None
-        match = REVIEW_ID.fullmatch(url_path)
+        match = self.server.review_id.fullmatch(url_path)
         if match or url_path.startswith(RESOURCE_PREFIX):
             catalog = self.server.reviews.catalog()
         if match:
@@ -324,7 +376,7 @@ class Handler(SimpleHTTPRequestHandler):
                     return None
             except (OSError, ValueError, RuntimeError):
                 return None
-        elif url_path.startswith(REVIEW_PREFIX):
+        elif url_path.startswith(self.server.review_prefixes):
             return None
         elif url_path.startswith(RESOURCE_PREFIX):
             source, _ = self.scoped_source(url_path, catalog)
@@ -389,7 +441,7 @@ class Handler(SimpleHTTPRequestHandler):
                 key = catalog['scopes'][str(scope)]
                 page = f'{RESOURCE_PREFIX}{key}/{quote(relative)}'
                 directory = self.folder_url(source.parent, scope, catalog)
-        review = page_url('/_review', page=page)
+        review = page_url(self.server.review_route, page=page)
         contextual = review
         if catalog is not None and not source.is_relative_to(root):
             documents = catalog['documents']
@@ -397,7 +449,7 @@ class Handler(SimpleHTTPRequestHandler):
             if record and record['id']:
                 public_id = record['id']
                 slug = quote(review_slug(source, documents), safe='')
-                review = f'{REVIEW_PREFIX}{slug}/{public_id}'
+                review = f'{self.server.review_route}/{slug}/{public_id}'
                 contextual = (review if scope == project_directory(source)
                               else page_url(review, scope=key))
         return {'id': public_id, 'page': page, 'review': review, 'reviewContext': contextual, 'name': name,
@@ -429,19 +481,42 @@ class Handler(SimpleHTTPRequestHandler):
 
     def show_review(self, request):
         query = parse_qs(request.query)
-        short = request.path.startswith(REVIEW_PREFIX)
+        short = request.path.startswith(self.server.review_prefixes)
         page = request.path if short else query.get('page', [''])[0]
         source = self.resolve_document(page)
         if short and source is None:
             self.send_error(404, 'Document not found')
             return
+        route = '/' + request.path.split('/')[1]
+        target = request._replace(path=self.server.review_route + request.path[len(route):])
         if source is not None and not source.is_relative_to(self.content_root):
             info = self.register_document(source, page, query, warn=True)
-            target = info['reviewContext']
-            if 'catalogWarning' not in info and target != request.geturl():
-                self.redirect(target)
-                return
-        self.send_content((APP / 'review.html').read_bytes(), 'text/html; charset=utf-8')
+            if 'catalogWarning' not in info:
+                canonical = urlsplit(info['reviewContext'])
+                search = request.query
+                if not short and canonical.path.startswith(self.server.review_prefixes):
+                    # The short ID replaces the source selector, which can expose an absolute path.
+                    search = '&'.join(param for param in search.split('&')
+                                      if unquote_plus(param.partition('=')[0]) != 'page')
+                scope = parse_qs(canonical.query).get('scope')
+                if scope and query.get('scope', [])[:1] != scope:
+                    search = '&'.join(filter(None, (canonical.query, search)))
+                target = target._replace(path=canonical.path, query=search)
+        if target != request:
+            self.redirect(target.geturl())
+            return
+        template = (APP / 'review.html').read_text(encoding='utf-8')
+        body = template.replace('__REVIEW_ROUTE__', self.server.review_route, 1)
+        self.send_content(body.encode(), 'text/html; charset=utf-8')
+
+    def share_review(self, path):
+        origin = self.server.share_origin
+        if origin == 'auto':
+            address = local_ipv4(self.connection.getsockname()[0])
+            if address is None:
+                return None
+            origin = f'http://{address}:{self.server.server_port}'
+        return origin + path
 
     def preview_document(self, query):
         page = query.get('page', [''])[0]
@@ -658,7 +733,10 @@ class Handler(SimpleHTTPRequestHandler):
             except OSError:
                 self.send_json({'error': '方案列表登记失败，请稍后重试'}, 500)
                 return
-            self.send_json({key: info[key] for key in ('id', 'page', 'review')})
+            result = {key: info[key] for key in ('id', 'page', 'review')}
+            if self.server.share_origin:
+                result['shareReview'] = self.share_review(result['review'])
+            self.send_json(result)
         elif path == '/_preview/theme.css':
             self.send_content((APP / 'theme.css').read_bytes(), 'text/css; charset=utf-8')
         elif path == '/_preview/mermaid.min.js':
@@ -683,7 +761,7 @@ class Handler(SimpleHTTPRequestHandler):
                 self.send_error(404, 'File not found')
                 return
             self.send_local_file(source)
-        elif path == '/_review' or path.startswith(REVIEW_PREFIX):
+        elif path in self.server.review_routes or path.startswith(self.server.review_prefixes):
             self.show_review(request)
         elif Path(path).suffix.lower() in ('.md', '.markdown') and 'raw' not in parse_qs(request.query):
             root = Path(self.directory).resolve()
@@ -707,8 +785,17 @@ if __name__ == '__main__':
     parser.add_argument('--bind', default='0.0.0.0')
     parser.add_argument('--port', type=int, default=8088)
     parser.add_argument('--state-directory', default=str(APP / 'data'), help='共享批注持久化目录（默认安装目录下 data）')
+    parser.add_argument('--review-prefix', type=review_route, default=DEFAULT_REVIEW_ROUTE,
+                        help='review URL path prefix (default: /_review)')
+    parser.add_argument('--share-origin', type=share_origin, help='HTTP(S) origin for sharing, or auto for a private IPv4')
     args = parser.parse_args()
     server = ThreadingHTTPServer((args.bind, args.port), partial(Handler, directory=args.directory))
     server.reviews = ReviewStore(args.state_directory)
+    server.review_route = args.review_prefix
+    server.review_routes = {args.review_prefix, DEFAULT_REVIEW_ROUTE}
+    server.review_prefixes = tuple(route + '/' for route in server.review_routes)
+    routes = '|'.join(map(re.escape, server.review_prefixes))
+    server.review_id = re.compile(rf'(?:{routes})(?:[^/]+/)?([A-Za-z0-9_-]{{16}})')
+    server.share_origin = args.share_origin
     print(f'Review Desk: http://{args.bind}:{server.server_port}', flush=True)
     server.serve_forever()
