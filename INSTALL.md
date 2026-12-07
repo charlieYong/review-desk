@@ -51,6 +51,28 @@ Open <http://127.0.0.1:8088/>. The server runs in the foreground and stops with 
 
 The CLI listens on `0.0.0.0` if you omit `--bind`. Keep the explicit loopback binding for local use. For LAN sharing, restrict network access first, bind to the intended interface, and verify connectivity from the intended client. The service has no accounts, shares notes among reachable clients, and can serve files readable by its process outside the content directory. See the [deployment boundaries](README.md#use-and-deployment-boundaries).
 
+### Share reviews through a reverse SSH tunnel
+
+When reviewers reach a relay and the relay cannot connect directly to the Mac running Review Desk, start the service on the Mac's loopback interface with a dedicated review prefix. Keep your existing content and state directories when updating startup options.
+
+```sh
+.venv/bin/python server.py --directory ./examples --bind 127.0.0.1 --port 8088 \
+  --review-prefix /_proxy_review --share-origin auto
+```
+
+On the Mac, verify `http://127.0.0.1:8088/` and open the reverse tunnel. Replace `<ssh-user>` and `<relay-host>` with the SSH account and address of the relay.
+
+```sh
+ssh -NT -o ExitOnForwardFailure=yes \
+  -R 127.0.0.1:18088:127.0.0.1:8088 '<ssh-user>@<relay-host>'
+```
+
+The first address in `-R` is the SSH listener on the relay. The second is the Review Desk address on the Mac. To serve other machines, configure the relay's LAN listener on port 18088 to forward to its own `127.0.0.1:18088`. The tunnel continues to target the Mac's loopback address when its LAN IP changes, as long as the Mac can still connect to the relay. For a persistent tunnel, use the Mac's service manager to start SSH at login and restart it after disconnection.
+
+Copy the `shareReview` URL returned by `/_preview/locate` when sharing. With `auto`, the server supplies its current private IPv4. Configure the browser redirect to match your chosen source addresses on port 8088 and the `/_proxy_review` path. Replace the origin with `http://<relay-host>:18088` and preserve the prefix, remaining path, query, and fragment. Readers can also open the relay URL directly. Existing `/_review` links still resolve to the same reviews.
+
+Verify from a reviewer's browser that a shared link reaches the relay and renders the intended document. Also open a regular link outside the redirect rule to confirm its address stays unchanged. A listening LAN port alone does not confirm that the tunnel can reach Review Desk.
+
 ## 4. Verify the running service
 
 1. Request `/`, `/_preview/files`, and `/_preview/theme.css` and check that each returns HTTP 200. Verify that the library lists the expected documents, that locating an external document adds it, and that missing files are listed separately.

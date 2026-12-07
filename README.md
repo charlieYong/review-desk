@@ -58,6 +58,8 @@ Use `--review-prefix /approval` to generate review links under a different singl
 
 Set `--share-origin https://review.example.test` to have `/_preview/locate` also return an absolute `shareReview` URL. Use `--share-origin auto` for a LAN deployment that should use the server's current private IPv4 and listening port. In auto mode `shareReview` is `null` when no private IPv4 can be detected. The `review` field remains a site-relative URL.
 
+For a changing LAN IP behind a relay, see [Share reviews through a reverse SSH tunnel](INSTALL.md#share-reviews-through-a-reverse-ssh-tunnel).
+
 Markdown supports tables, code blocks, tasks, images, section anchors, and Mermaid diagrams. Embedded HTML is displayed as text. Code blocks retain formatting without syntax highlighting. Mermaid runs locally, scales tall diagrams to fit the viewport, and leaves the source visible if rendering fails. Text selection in a Mermaid diagram depends on the browser's SVG support. Annotations cannot select text inside images, canvas elements, or cross-origin frames.
 
 ## Give your agent review links
